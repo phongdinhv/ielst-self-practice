@@ -17,6 +17,7 @@ from backend.progress import practice_band_fields
 from backend.reading_sources import PUBLISHER_FEEDS, PUBLISHERS, publisher_topic_ids
 from backend.reading_topics import MIXED_TOPICS, TOPIC_CATEGORIES, TOPIC_GROUPS, TOPICS
 from backend.writing_prompts import WRITING_CATEGORY_THEMES, WRITING_PROMPTS, uses_process_visual
+from backend.youtube import video_title
 
 router = APIRouter(prefix="/api/v1/practice")
 MAX_WRITING_RETRIES = 3
@@ -29,6 +30,7 @@ class Start(BaseModel):
     parent_id: UUID | None = None
     mode: Literal["exam", "learning"] = "exam"
     video_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{11}$")
+    youtube_title: str | None = Field(default=None, max_length=200)
     simulate: bool = False
     simulation_id: UUID | None = None
 
@@ -327,7 +329,8 @@ def start(module: Literal["listening", "reading", "writing"], request: Start, le
         if module == "listening":
             if request.video_id is None:
                 raise HTTPException(422, "Choose a Listening video before starting")
-            content, minutes = {"title": "Listening practice", "video_id": request.video_id}, 30
+            title = (request.youtube_title or "").strip() or video_title(request.video_id)
+            content, minutes = {"title": title or "Listening practice", "video_id": request.video_id}, 30
         elif module == "reading":
             job = session.scalar(select(Job).filter_by(
                 id=request.reading_job_id, learner_id=learner_id, kind="reading_mock", state="succeeded", archived_at=None,

@@ -10,7 +10,7 @@ import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
-from backend import api, db, practice, practice_ai, reading_sources, worker
+from backend import api, db, practice, practice_ai, reading_sources, worker, youtube
 from backend.models import Job
 from backend.practice_ai import ReadingQuestion, WikipediaBusy, canonical_choice
 from backend.practice_models import PracticeSession
@@ -239,13 +239,19 @@ def test_reading_and_writing_sessions(tmp_path, monkeypatch):
         assert paused["draft"]["essay"] == responses["essay"]
         assert paused["draft"]["essay_task2"] == responses["essay_task2"]
         client.post(f"{full_url}/resume")
-        monkeypatch.setattr(practice_ai, "assess_writing",
-                            lambda content, essay: {"band": 6.0 if content["task"] == 1 else 9.0, "criteria": {}})
+        monkeypatch.setattr(practice_ai, "assess_writing", lambda content, essay: {
+            "band": 6.0 if content["task"] == 1 else 9.0, "criteria": {},
+            "sample_response": f"Sample for task {content['task']}",
+            "edits": [{"category": "structure", "original": essay, "revision": "Revised", "reason": "Add context."}],
+        })
+        assert client.get(full_url).json()["result"] is None
         client.post(f"{full_url}/submit", json=responses)
         assert worker.run_once()
         full_result = client.get(full_url).json()["result"]
         assert full_result["band"] == 8.0
         assert [task["band"] for task in full_result["tasks"]] == [6.0, 9.0]
+        assert [task["sample_response"] for task in full_result["tasks"]] == ["Sample for task 1", "Sample for task 2"]
+        assert [task["edits"][0]["original"] for task in full_result["tasks"]] == list(responses.values())
         estimates = client.get("/api/v1/dashboard").json()["estimates"]
         assert estimates["modules"]["writing"]["count"] == 3
 
@@ -270,9 +276,20 @@ def test_reading_and_writing_sessions(tmp_path, monkeypatch):
         assert [item["number"] for item in remaining_history["items"]] == [1, 2, 3]
         assert remaining_history["remaining"] == 0
 
+        monkeypatch.setattr(practice, "video_title", lambda _: None)
+        for metadata, expected_title in [
+            ({"youtube_title": "IELTS Listening – Test 17"}, "IELTS Listening – Test 17"),
+            ({}, "Listening practice"),
+        ]:
+            started = client.post(f"{prefix}/listening/start", json={"video_id": "I3cl8kj80Zw", **metadata}).json()
+            assert started["content"]["title"] == expected_title
+            assert client.delete(f"{prefix}/sessions/{started['id']}").status_code == 204
+
+        monkeypatch.setattr(practice, "video_title", lambda _: "IELTS Listening & Practice Test")
         listening = client.post(f"{prefix}/listening/start", json={
             "video_id": "I3cl8kj80Zw", "simulate": True,
         }).json()
+        assert listening["content"]["title"] == "IELTS Listening & Practice Test"
         listening_url = f"{prefix}/sessions/{listening['id']}"
         listening_work = {"answers": {"1": " TRANSPORT ", "2": "incorrect"}}
         paused = client.post(f"{listening_url}/pause", json=listening_work).json()
@@ -296,6 +313,7 @@ def test_reading_and_writing_sessions(tmp_path, monkeypatch):
         listing = client.get(f"{prefix}/sessions").json()["items"]
         listening_history = next(item for item in listing if item["id"] == listening["id"])
         assert listening_history["band"] == 6.5 and listening_history["band_estimated"]
+        assert listening_history["title"] == listening["content"]["title"]
         estimate = client.get("/api/v1/dashboard").json()["estimates"]["modules"]["listening"]
         assert estimate == {"value": 6.5, "unit": "band", "count": 1, "estimated": True, "raw_average": 26.0}
         reading_section = client.post(f"{prefix}/reading/start", json=reading_request).json()
@@ -502,19 +520,31 @@ def test_writing_feedback_keeps_topic_specific_examples(monkeypatch):
         {"type": "qualification", "text": "These benefits depend on libraries being accessible outside working hours."},
     ]
     criterion = {"band": 6.5, "feedback": "Explain the benefit in more detail.", "quote": ""}
+    edits = [{
+        "category": "grammar", "original": "Local libraries is useful.",
+        "revision": "Local libraries are useful.", "reason": "Use a plural verb with a plural subject.",
+    }]
+    sample = "Public libraries remain useful because they provide services that many residents cannot access at home. " * 17
 
-    def evaluate(instructions, material, schema):
+    def evaluate(instructions, material, schema, **kwargs):
         assert material["prompt"]["title"] == "Libraries"
         return {**{key: criterion for key in ("task", "coherence", "vocabulary", "grammar")},
+                "edits": edits, "sample_response": sample,
                 "revision_plan": {"plan": ["Clarify your position."], "develop": ["Explain one benefit."],
                                   "check": ["Read the final paragraph."], "examples": examples}}
 
     monkeypatch.setattr(practice_ai, "generate", evaluate)
-    feedback = practice_ai.assess_writing({"task": 2, "title": "Libraries"}, "Local libraries are useful.")
+    task = {"task": 2, "title": "Libraries"}
+    essay = "Local libraries is useful."
+    feedback = practice_ai.assess_writing(task, essay)
     assert feedback["revision_plan"]["examples"] == examples
+    assert feedback["sample_response"] == sample and feedback["edits"] == edits
+    assert feedback["rubric_version"] == "writing-v6"
+    with pytest.raises(ValueError, match="quote the submitted text exactly"):
+        practice_ai.assess_writing(task, "Useful libraries have study spaces.")
     examples[1]["type"] = examples[0]["type"]
     with pytest.raises(ValueError, match="distinct sentences and writing purposes"):
-        practice_ai.assess_writing({"task": 2, "title": "Libraries"}, "Local libraries are useful.")
+        practice_ai.assess_writing(task, essay)
 
 
 def test_reading_multiple_choice_requires_an_analysis_per_distractor(monkeypatch):
@@ -597,6 +627,18 @@ def test_listening_self_score_practice_band(raw, band_field):
     result = {"kind": "listening_self_scored", "score": raw, "maximum": 40}
     assert practice_band_fields(result) == {"band_estimated": True, **band_field}
     assert practice_band_fields({**result, "maximum": 30}) == {}
+
+
+def test_youtube_title_lookup(monkeypatch):
+    def metadata(url, timeout):
+        assert url.startswith("https://www.youtube.com/oembed?")
+        assert "I3cl8kj80Zw" in url and timeout == 3
+        return BytesIO(b'{"title": "IELTS Listening & Practice", "html": "ignored"}')
+
+    monkeypatch.setattr(youtube, "urlopen", metadata)
+    assert youtube.video_title("I3cl8kj80Zw") == "IELTS Listening & Practice"
+    monkeypatch.setattr(youtube, "urlopen", lambda *_args, **_kwargs: BytesIO(b'{"title": 123}'))
+    assert youtube.video_title("I3cl8kj80Zw") is None
 
 
 def test_every_publisher_has_fresh_reference_options(monkeypatch):

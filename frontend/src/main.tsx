@@ -179,6 +179,13 @@ function DashboardPage({ appearance, setAppearance }: {
         sx={{
           "--app-bar-height": showTopBar ? `${topBarHeight}px` : "0px", py: focused ? 2 : { xs: 4, sm: 6 },
           "&:has([data-listening-theater])": { maxWidth: "none" },
+          "&:has([data-listening-theater='practice'])": {
+            height: { md: "calc(100dvh - var(--app-bar-height))" },
+            minHeight: { md: 480 },
+            py: { md: 2 },
+            display: { md: "flex" },
+            flexDirection: "column",
+          },
           "header:has([data-timer-placement='rail'] [role='timer']) + &": {
             pl: { xs: `${timerRailWidth.xs + 8}px`, sm: `${timerRailWidth.sm + 16}px` },
           },

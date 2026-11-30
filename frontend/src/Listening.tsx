@@ -8,6 +8,7 @@ const uploadsPlaylistId = "UUIgELCOfrcYA9jWF4TOJUnQ";
 type PlaylistPlayer = {
   getPlaylist(): string[] | undefined;
   getPlaylistIndex(): number;
+  getVideoData?(): { video_id?: string; title?: string } | undefined;
   playVideoAt(index: number): void;
   destroy(): void;
 };
@@ -53,12 +54,13 @@ function loadPlayerApi(): Promise<YouTubeApi> {
   return playerApi;
 }
 
-export function Listening({ onStart, starting }: { onStart: (videoId: string) => void; starting: boolean }) {
+export type ListeningVideo = { id: string; title?: string };
+
+export function Listening({ onStart, starting }: { onStart: (video: ListeningVideo) => void; starting: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const player = useRef<PlaylistPlayer | null>(null);
   const [ready, setReady] = useState(false);
   const [message, setMessage] = useState("");
-  const [theater, setTheater] = useState(false);
 
   useEffect(() => {
     if (!host.current) return;
@@ -118,17 +120,20 @@ export function Listening({ onStart, starting }: { onStart: (videoId: string) =>
       <Button color="listening" variant="contained" disabled={!ready || starting} onClick={() => {
         const currentPlayer = player.current;
         const videoId = currentPlayer?.getPlaylist()?.[currentPlayer.getPlaylistIndex()];
-        if (videoId) onStart(videoId);
-        else setMessage("Select a video in the player before starting your timed session.");
+        if (!videoId) {
+          setMessage("Select a video in the player before starting your timed session.");
+          return;
+        }
+        const metadata = currentPlayer?.getVideoData?.();
+        const title = metadata?.video_id === videoId ? metadata.title?.trim() : undefined;
+        onStart({ id: videoId, title: title && title.length <= 200 ? title : undefined });
       }}>Start 30-minute practice</Button>
-      <Button color="listening" variant="outlined" aria-pressed={theater}
-        onClick={() => setTheater(value => !value)}>Theater mode</Button>
     </Stack>
     {message && <Alert severity="info">{message}</Alert>}
-    <Card variant="outlined" data-listening-theater={theater ? "" : undefined} sx={{ overflow: "hidden" }}>
+    <Card variant="outlined" data-listening-theater="playlist" sx={{ overflow: "hidden" }}>
       <Box ref={host} sx={{
         aspectRatio: "16 / 9", minHeight: 200,
-        maxHeight: theater ? "calc(100dvh - var(--app-bar-height, 0px) - 24px)" : undefined,
+        maxHeight: "calc(100dvh - var(--app-bar-height, 0px) - 24px)",
         "& iframe": { display: "block", width: "100%", height: "100%", border: 0 },
       }} />
     </Card>

@@ -7,7 +7,7 @@ import {
   ToggleButtonGroup, Typography,
 } from "@mui/material";
 import { skillLabels, skills, type Skill } from "./theme";
-import { Listening } from "./Listening";
+import { Listening, type ListeningVideo } from "./Listening";
 import { Simulation } from "./Simulation";
 import { BandScore, bandTone } from "./BandScore";
 import { TaskChart, WritingDataTable, WritingProcess, type WritingChart, type WritingVisualKind } from "./WritingVisual";
@@ -64,15 +64,27 @@ type RevisionPlan = {
   examples?: RevisionExample[];
   example?: RevisionExample | null;
 };
-type WritingFeedback = { band?: number; criteria?: Record<string, Criterion>; unanswered?: boolean; revision_plan?: RevisionPlan };
+type WritingEdit = { category: "grammar" | "vocabulary" | "structure" | "task"; original: string; revision: string; reason: string };
+type WritingFeedback = {
+  band?: number; criteria?: Record<string, Criterion>; unanswered?: boolean; revision_plan?: RevisionPlan;
+  edits?: WritingEdit[]; sample_response?: string | null;
+};
+
+const writingEditLabels: Record<WritingEdit["category"], string> = {
+  grammar: "Grammar", vocabulary: "Vocabulary", structure: "Structure", task: "Task coverage",
+};
 type PracticeBand = { band?: number | null; band_estimated?: boolean; band_upper_bound?: number };
 
-function PracticeBandBadge({ grade }: { grade: PracticeBand }) {
+function PracticeBandBadge({ grade, color }: { grade: PracticeBand; color?: Skill }) {
   if (grade.band != null) {
-    return <BandScore band={grade.band} label={grade.band_estimated ? `Estimated band ${grade.band.toFixed(1)}` : undefined} />;
+    const label = grade.band_estimated ? `Estimated band ${grade.band.toFixed(1)}` : undefined;
+    return color
+      ? <Chip size="small" color={color} variant="outlined" label={label ?? `Band ${grade.band.toFixed(1)}`} />
+      : <BandScore band={grade.band} label={label} />;
   }
   return grade.band_upper_bound !== undefined
-    ? <Chip size="small" label={`Estimated band below ${grade.band_upper_bound.toFixed(1)}`} /> : null;
+    ? <Chip size="small" color={color} variant={color ? "outlined" : "filled"}
+      label={`Estimated band below ${grade.band_upper_bound.toFixed(1)}`} /> : null;
 }
 type ReadingReference = {
   url: string; title: string; license?: string; license_url?: string;
@@ -326,14 +338,14 @@ export function Practice({ view, sessionId, navigate, saveAndGoHome, timerSlot }
     });
   }
 
-  function start(module: Module, parent_id?: string, mockId = readingJob, videoId?: string, simulate = false) {
+  function start(module: Module, parent_id?: string, mockId = readingJob, video?: ListeningVideo, simulate = false) {
     return run(async () => {
       const started = await api<Attempt>(`/practice/${module}/start`, "POST", {
         task: simulationId ? "full" : task, mode: simulationId ? "exam" : writingMode, parent_id,
         writing_job_id: module === "writing" && !simulationId && !parent_id
           ? writingJob
           : undefined,
-        reading_job_id: module === "reading" ? mockId : undefined, video_id: videoId,
+        reading_job_id: module === "reading" ? mockId : undefined, video_id: video?.id, youtube_title: video?.title,
         simulate, simulation_id: simulationId,
       });
       cache.setQueryData(["practice-session", started.id], started);
@@ -344,7 +356,10 @@ export function Practice({ view, sessionId, navigate, saveAndGoHome, timerSlot }
   }
 
   return (
-    <Stack spacing={3} sx={{ mt: 4 }}>
+    <Stack spacing={3} sx={{
+      mt: 4,
+      "&:has([data-listening-theater='practice'])": { mt: { md: 2 }, flex: { md: 1 }, minHeight: 0 },
+    }}>
       {error && <Alert severity="error">{error}</Alert>}
       {view === "home" && <>
         <ContinuePractice items={history.data?.items ?? []} mocks={mocks.data?.items ?? []}
@@ -361,7 +376,7 @@ export function Practice({ view, sessionId, navigate, saveAndGoHome, timerSlot }
         </Stack>
         <Simulation preview />
       </>}
-      {view === "listening" && <Listening starting={busy} onStart={videoId => start("listening", undefined, undefined, videoId)} />}
+      {view === "listening" && <Listening starting={busy} onStart={video => start("listening", undefined, undefined, video)} />}
       {view === "readingMocks" && <>
         {mocks.isPending && <LinearProgress color="reading" />}
         {mocks.isError && <Alert severity="error">{mocks.error.message}</Alert>}
@@ -370,8 +385,8 @@ export function Practice({ view, sessionId, navigate, saveAndGoHome, timerSlot }
       </>}
       {view === "simulation" && <>
         <Simulation />
-        {!simulationRun && <Listening starting={busy} onStart={videoId =>
-          start("listening", undefined, undefined, videoId, true)} />}
+        {!simulationRun && <Listening starting={busy} onStart={video =>
+          start("listening", undefined, undefined, video, true)} />}
         {simulation.isError && <Alert severity="error">{simulation.error.message}</Alert>}
         {simulation.data && <Stack spacing={1.5}>
           <Typography variant="h6" component="h2">Simulation results</Typography>
@@ -681,40 +696,43 @@ function SavedSession({ item }: { item: HistoryItem }) {
 function HistorySection({ skill, items, onDelete }: {
   skill: Skill; items: HistoryItem[]; onDelete?: (item: HistoryItem) => void;
 }) {
-  return <Stack component="section" spacing={1.5}>
-    <Typography component="h2" variant="h6" sx={{ color: `${skill}.main` }}>
+  return <Stack component="section" spacing={1.5} aria-labelledby={`history-${skill}`}>
+    <Typography id={`history-${skill}`} component="h2" variant="h6" sx={{ color: `${skill}.main` }}>
       {skillLabels[skill]} ({items.length})
     </Typography>
     {items.length === 0 && <Typography color="text.secondary">No sessions.</Typography>}
     {items.map((item, index) => {
       const grade = item.score !== null ? `${item.score}/${item.maximum ?? 40}` : null;
+      const action = item.submitted_at ? skill === "listening" && item.score === null ? "Self-score" : "Review" : "Continue";
+      const listeningReview = skill === "listening" && action === "Review";
       const dates = [
         item.started_at && ["Started", item.started_at],
         item.submitted_at && ["Submitted", item.submitted_at],
         item.paused_at && ["Paused", item.paused_at],
         !item.started_at && !item.submitted_at && !item.paused_at && ["Deadline", item.deadline],
       ];
-      return <Card key={item.id} variant="outlined"><CardContent sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 2 }}>
+      return <Card key={item.id} variant="outlined" sx={{ borderLeft: "4px solid", borderLeftColor: `${skill}.main` }}>
+      <CardContent sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 2 }}>
         <Box>
           <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: "center", flexWrap: "wrap" }}>
             <Typography component="span" variant="body2" color="text.secondary"
               sx={{ fontVariantNumeric: "tabular-nums" }}>#{index + 1}</Typography>
             <Typography sx={{ fontWeight: 600 }}>{item.title}</Typography>
-            <Chip color={item.module} variant="outlined" size="small" label={skillLabels[item.module]} />
             {item.mode === "learning" && <Chip size="small" variant="outlined" label="Learning" />}
             {item.module === "writing" && item.band !== null
               ? <BandScore band={item.band} label={`Estimated band ${item.band.toFixed(1)}`} />
-              : <PracticeBandBadge grade={item} />}
+              : <PracticeBandBadge grade={item} color={skill === "listening" ? skill : undefined} />}
             {grade &&
-              <Chip color={item.module} size="small" label={item.module === "listening" ? `${grade} · Self-scored` : grade} />}
+              <Chip color={skill} size="small" label={skill === "listening" ? `${grade} · Self-scored` : grade} />}
           </Stack>
           {dates.map(date => date && <Typography key={date[0]} variant="body2" color="text.secondary">
             {date[0]} <time dateTime={date[1]}>{new Date(date[1]).toLocaleString()}</time>
           </Typography>)}
         </Box>
         <Stack direction={{ xs: "column", sm: "row" }} spacing={0.5}>
-          <Button color={item.module} href={`/sessions/${item.id}`}>
-            {item.submitted_at ? item.module === "listening" && item.score === null ? "Self-score" : "Review" : "Continue"}
+          <Button color={listeningReview ? "inherit" : skill} href={`/sessions/${item.id}`}
+            sx={listeningReview ? { color: theme => theme.palette.common[theme.palette.mode === "dark" ? "white" : "black"] } : undefined}>
+            {action}
           </Button>
           {onDelete && <Button color="error" onClick={() => onDelete(item)}>Delete</Button>}
         </Stack>
@@ -870,7 +888,6 @@ function Session({ attempt, onChange, onRevise, onHome, saveAndGoHome, startingR
   const [submitting, setSubmitting] = useState(false);
   const [readingSize, setReadingSize] = useState(1);
   const [editorRows, setEditorRows] = useState(14);
-  const [listeningTheater, setListeningTheater] = useState(false);
   const essayEditor = useRef<HTMLTextAreaElement>(null);
   const [hints, setHints] = useState<Partial<Record<number, VocabularyHint[]>>>({});
   const [hintRequest, setHintRequest] = useState<number>();
@@ -986,6 +1003,7 @@ function Session({ attempt, onChange, onRevise, onHome, saveAndGoHome, startingR
   const prompt = attempt.content.tasks?.[writingTask] ?? attempt.content;
   const essayField = fullWriting && writingTask === 1 ? "essay_task2" : "essay";
   const assessment = fullWriting ? attempt.result?.tasks?.[writingTask] : attempt.result;
+  const sampleResponse = prompt.reference_analysis?.sample_response || assessment?.sample_response;
   const previousAssessment = fullWriting ? previous.data?.result?.tasks?.[writingTask] : previous.data?.result;
   const learning = attempt.content.mode === "learning";
   const hintTask = typeof prompt.task === "number" ? prompt.task : undefined;
@@ -1020,7 +1038,7 @@ function Session({ attempt, onChange, onRevise, onHome, saveAndGoHome, startingR
       setHintRequest(undefined);
     }
   }
-  return <Stack spacing={2}>
+  return <Stack spacing={2} sx={attempt.module === "listening" && !paused ? { flex: { md: 1 }, minHeight: 0 } : undefined}>
     <Button sx={{ alignSelf: "start" }} disabled={submitting} onClick={() => togglePause(true)}>
       {finished || paused ? "Back to home" : "Save and go home"}
     </Button>
@@ -1069,23 +1087,25 @@ function Session({ attempt, onChange, onRevise, onHome, saveAndGoHome, startingR
           attempt.module === "reading" ? "Continue to Writing" : "View simulation results"}
       </Button>}
     {!paused && attempt.module === "listening" && <>
-      <Button size="small" color="listening" variant="outlined" aria-pressed={listeningTheater}
-        sx={{ alignSelf: "start" }} onClick={() => setListeningTheater(value => !value)}>Theater mode</Button>
-      <Box data-listening-theater={listeningTheater ? "" : undefined} sx={{
-        display: "grid", gap: 3, gridTemplateColumns: {
-          xs: "minmax(0, 1fr)", md: listeningTheater ? "minmax(0, 1fr)" : "repeat(2, minmax(0, 1fr))",
+      <Box data-listening-theater="practice" sx={{
+        display: "grid", gap: 2, gridTemplateColumns: {
+          xs: "minmax(0, 1fr)",
+          md: "minmax(0, 4fr) minmax(180px, 1fr)",
         }, alignItems: "start",
+        flex: { md: 1 }, minHeight: { md: 220 }, gridTemplateRows: { md: "minmax(0, 1fr)" },
       }}>
-        <Card variant="outlined" sx={{ position: { md: listeningTheater ? "static" : "sticky" },
-          top: "calc(var(--app-bar-height, 0px) + 16px)", overflow: "hidden" }}>
+        <Card variant="outlined" sx={{ overflow: "hidden", height: { md: "100%" } }}>
           <Box component="iframe" title="Listening test video"
             src={`https://www.youtube.com/embed/${attempt.content.video_id}`}
             allow="encrypted-media; picture-in-picture; fullscreen" allowFullScreen
             referrerPolicy="strict-origin-when-cross-origin"
             sx={{ display: "block", width: "100%", aspectRatio: "16 / 9", border: 0, minHeight: 200,
-              maxHeight: listeningTheater ? "calc(100dvh - var(--app-bar-height, 0px) - 24px)" : undefined }} />
+              height: { md: "100%" } }} />
         </Card>
-        <Stack spacing={2} sx={listeningTheater ? { width: "100%", maxWidth: 760, mx: "auto" } : undefined}>
+        <Stack component="section" aria-label="Listening answer panel" tabIndex={0} spacing={2} sx={{
+          minWidth: 0, height: { md: "100%" }, overflowY: { md: "auto" }, overscrollBehaviorY: { md: "contain" },
+          p: { md: 1.5 }, border: { md: 1 }, borderColor: "divider", borderRadius: 1,
+        }}>
           {!finished ? <Typography variant="h6" component="h3">Your answers</Typography> :
             attempt.result?.kind === "listening_self_scored" ?
               <Alert severity="info">
@@ -1290,13 +1310,24 @@ function Session({ attempt, onChange, onRevise, onHome, saveAndGoHome, startingR
       </Alert>}
       {assessment?.unanswered && <Alert severity="warning">This task was left unanswered.</Alert>}
       {finished && assessment && <RevisionSuggestions assessment={assessment} />}
-      {finished && prompt.reference_analysis && <Card variant="outlined"><CardContent component="details">
+      {finished && !!assessment?.edits?.length && <Card variant="outlined"><CardContent>
+        <Typography variant="h6" component="h3">Corrections to your submission</Typography>
+        <Stack spacing={2} sx={{ mt: 1.5 }}>
+          {assessment.edits.map(edit => <Box key={edit.original} sx={{ borderLeft: 3, borderColor: "writing.main", pl: 1.5 }}>
+            <Typography variant="subtitle2" color="writing.main">{writingEditLabels[edit.category]}</Typography>
+            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}><strong>Your text</strong> {edit.original}</Typography>
+            <Typography variant="body2" sx={{ whiteSpace: "pre-wrap" }}><strong>Suggested edit</strong> {edit.revision}</Typography>
+            <Typography variant="body2" color="text.secondary">{edit.reason}</Typography>
+          </Box>)}
+        </Stack>
+      </CardContent></Card>}
+      {finished && sampleResponse && <Card variant="outlined"><CardContent component="details">
         <Typography component="summary" variant="subtitle1" sx={{ fontWeight: 600, cursor: "pointer" }}>
-          Sample response and chart analysis
+          {prompt.reference_analysis ? "Sample response and chart analysis" : "Sample response"}
         </Typography>
         <Stack spacing={1.5} sx={{ mt: 1.5 }}>
-          <Typography sx={{ whiteSpace: "pre-wrap" }}>{prompt.reference_analysis.sample_response}</Typography>
-          {([
+          <Typography sx={{ whiteSpace: "pre-wrap" }}>{sampleResponse}</Typography>
+          {prompt.reference_analysis && ([
             ["Main features", prompt.reference_analysis.key_features],
             ["Important comparisons", prompt.reference_analysis.important_comparisons],
             ["Common mistakes", prompt.reference_analysis.common_errors],
